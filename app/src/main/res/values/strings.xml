@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">X GIF Downloader</string>
+    <string name="xposed_description">在 X 全屏瀏覽 GIF 時於右上角三點菜單加入下載並自動轉存為 .gif 動圖</string>
+</resources>
