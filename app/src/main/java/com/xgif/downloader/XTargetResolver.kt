@@ -10,7 +10,7 @@ import java.lang.reflect.Modifier
 
 object XTargetResolver {
     private const val TAG = "XGifDownloader"
-    private const val PREF_NAME = "x_gif_downloader_dexkit_cache_v1"
+    private const val PREF_NAME = "x_gif_downloader_dexkit_cache_v2"
 
     data class Targets(
         val mediaContentGifClass: String,
@@ -24,17 +24,32 @@ object XTargetResolver {
         val saveMediaParamClass: String
     )
 
-    // Verified fallback for X 12.52.0-prod.01 (versionCode 312520001)
-    private val FALLBACK_12_52_0 = Targets(
-        mediaContentGifClass = "com.x.models.r4",
-        mediaVariantClass = "com.x.models.media.d3",
-        isDownloadableField = "g",
-        buildMenuClass = "com.x.media.a",
-        buildMenuMethod = "q",
-        buildMenuMediaParamClass = "com.x.models.b5",
-        saveMediaClass = "com.x.media.p",
-        saveMediaMethod = "b",
-        saveMediaParamClass = "com.x.models.b5"
+    // Verified static fallbacks for known X builds (last resort if dynamic DEX resolution fails)
+    private val KNOWN_FALLBACKS: Map<Long, Targets> = mapOf(
+        // X 12.52.0-prod.01
+        312520001L to Targets(
+            mediaContentGifClass = "com.x.models.r4",
+            mediaVariantClass = "com.x.models.media.d3",
+            isDownloadableField = "g",
+            buildMenuClass = "com.x.media.a",
+            buildMenuMethod = "q",
+            buildMenuMediaParamClass = "com.x.models.b5",
+            saveMediaClass = "com.x.media.p",
+            saveMediaMethod = "b",
+            saveMediaParamClass = "com.x.models.b5"
+        ),
+        // X 12.53.0-prod.01
+        312530001L to Targets(
+            mediaContentGifClass = "com.x.models.s4",
+            mediaVariantClass = "com.x.models.media.d3",
+            isDownloadableField = "g",
+            buildMenuClass = "com.x.media.e",
+            buildMenuMethod = "t",
+            buildMenuMediaParamClass = "com.x.models.d5",
+            saveMediaClass = "com.x.media.v",
+            saveMediaMethod = "c",
+            saveMediaParamClass = "com.x.models.d5"
+        )
     )
 
     fun loadCached(context: Context, apkPath: String): Targets? {
@@ -65,12 +80,34 @@ object XTargetResolver {
         )
     }
 
-    fun resolveWithDexKit(context: Context, apkPath: String): Targets? {
+    fun clearCache(context: Context) {
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit().clear().apply()
+    }
+
+    fun resolve(context: Context, apkPath: String): Targets? {
+        // Tier 1: DexKit native C++ DEX search (fast, multi-threaded)
+        resolveWithDexKit(context, apkPath)?.let {
+            saveCache(context, apkPath, it)
+            return it
+        }
+
+        // Tier 2: Pure-Kotlin DEX scanner (zero native .so dependency)
+        XposedBridge.log("$TAG: Falling back to PureDexScanner for $apkPath")
+        PureDexScanner.resolve(apkPath)?.let {
+            saveCache(context, apkPath, it)
+            return it
+        }
+
+        // Tier 3: Known verified version fallbacks
+        return fallbackIfApplicable(context)
+    }
+
+    private fun resolveWithDexKit(context: Context, apkPath: String): Targets? {
         val startMs = System.currentTimeMillis()
         try {
             System.loadLibrary("dexkit")
             DexKitBridge.create(apkPath).use { bridge ->
-                // 1. MediaContentGif (e.g. com.x.models.r4)
+                // 1. MediaContentGif (e.g. com.x.models.s4)
                 val gifClassData = bridge.findClass {
                     matcher {
                         usingStrings("MediaContentGif(mediaId=")
@@ -78,7 +115,7 @@ object XTargetResolver {
                 }.singleOrNull()
                 if (gifClassData == null) {
                     XposedBridge.log("$TAG: DexKit failed to find MediaContentGif")
-                    return fallbackIfApplicable(context)
+                    return null
                 }
 
                 // 2. MediaVariant (e.g. com.x.models.media.d3)
@@ -89,7 +126,7 @@ object XTargetResolver {
                 }.singleOrNull()
                 if (variantClassData == null) {
                     XposedBridge.log("$TAG: DexKit failed to find MediaVariant")
-                    return fallbackIfApplicable(context)
+                    return null
                 }
 
                 // 3. Single boolean field on MediaContentGif (isDownloadable)
@@ -98,10 +135,10 @@ object XTargetResolver {
                 }
                 if (downloadableField == null) {
                     XposedBridge.log("$TAG: DexKit failed to find isDownloadable boolean field on ${gifClassData.name}")
-                    return fallbackIfApplicable(context)
+                    return null
                 }
 
-                // 4. Full-screen viewer overflow menu option enum (e.g. com.x.media.d1)
+                // 4. Full-screen viewer overflow menu option enum (e.g. com.x.media.n1)
                 val menuEnumData = bridge.findClass {
                     searchPackages("com.x.media")
                     matcher {
@@ -116,10 +153,10 @@ object XTargetResolver {
                 }.singleOrNull()
                 if (menuEnumData == null) {
                     XposedBridge.log("$TAG: DexKit failed to find MediaMenuOption enum")
-                    return fallbackIfApplicable(context)
+                    return null
                 }
 
-                // 5. Menu option list builder: static com.x.media.a.q(boolean, b5) -> ImmutableList
+                // 5. Menu option list builder: static com.x.media.<cls>.<mth>(boolean, <MediaContent>) -> ImmutableList
                 val buildMenuMethodData = bridge.findMethod {
                     searchPackages("com.x.media")
                     matcher {
@@ -141,10 +178,10 @@ object XTargetResolver {
                 }.singleOrNull()
                 if (buildMenuMethodData == null) {
                     XposedBridge.log("$TAG: DexKit failed to find buildMenuOptions method")
-                    return fallbackIfApplicable(context)
+                    return null
                 }
 
-                // 6. Media viewer save handler: com.x.media.p.b(b5) -> void
+                // 6. Media viewer save handler: com.x.media.<cls>.<mth>(<MediaContent>) -> void
                 val saveMediaMethodData = bridge.findMethod {
                     searchPackages("com.x.media")
                     matcher {
@@ -155,7 +192,7 @@ object XTargetResolver {
                 }.singleOrNull()
                 if (saveMediaMethodData == null) {
                     XposedBridge.log("$TAG: DexKit failed to find saveMedia method")
-                    return fallbackIfApplicable(context)
+                    return null
                 }
 
                 val targets = Targets(
@@ -170,22 +207,22 @@ object XTargetResolver {
                     saveMediaParamClass = saveMediaMethodData.paramTypeNames[0]
                 )
 
-                saveCache(context, apkPath, targets)
                 XposedBridge.log("$TAG: DexKit resolved targets in ${System.currentTimeMillis() - startMs}ms: $targets")
                 return targets
             }
         } catch (t: Throwable) {
             XposedBridge.log("$TAG: DexKit threw exception: ${t.message}")
             XposedBridge.log(t)
-            return fallbackIfApplicable(context)
+            return null
         }
     }
 
     private fun fallbackIfApplicable(context: Context): Targets? {
         val verCode = getVersionCode(context)
-        return if (verCode == 312520001L) {
-            XposedBridge.log("$TAG: Using verified fallback targets for X 12.52.0-prod.01 ($verCode)")
-            FALLBACK_12_52_0
+        val fallback = KNOWN_FALLBACKS[verCode]
+        return if (fallback != null) {
+            XposedBridge.log("$TAG: Using verified fallback targets for versionCode=$verCode: $fallback")
+            fallback
         } else {
             XposedBridge.log("$TAG: No fallback available for versionCode=$verCode")
             null

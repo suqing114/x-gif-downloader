@@ -44,12 +44,15 @@ class MainHook : IXposedHookLoadPackage {
         val cached = XTargetResolver.loadCached(app, apkPath)
         if (cached != null) {
             XposedBridge.log("$TAG: Loaded cached targets: $cached")
-            installHooks(app, classLoader, cached)
-            return
+            if (installHooks(app, classLoader, cached)) {
+                return
+            }
+            XposedBridge.log("$TAG: Cached targets failed to hook; clearing cache and re-resolving")
+            XTargetResolver.clearCache(app)
         }
 
         Thread({
-            val resolved = XTargetResolver.resolveWithDexKit(app, apkPath)
+            val resolved = XTargetResolver.resolve(app, apkPath)
             if (resolved != null) {
                 installHooks(app, classLoader, resolved)
             } else {
@@ -65,7 +68,7 @@ class MainHook : IXposedHookLoadPackage {
         app: Application,
         classLoader: ClassLoader,
         targets: XTargetResolver.Targets
-    ) {
+    ): Boolean {
         try {
             val gifClass = classLoader.loadClass(targets.mediaContentGifClass)
             val variantClass = classLoader.loadClass(targets.mediaVariantClass)
@@ -141,9 +144,11 @@ class MainHook : IXposedHookLoadPackage {
                 "$TAG: Hooks installed! menu=${targets.buildMenuClass}.${targets.buildMenuMethod}, " +
                     "save=${targets.saveMediaClass}.${targets.saveMediaMethod}"
             )
+            return true
         } catch (t: Throwable) {
             XposedBridge.log("$TAG: Failed to install hooks: ${t.message}")
             XposedBridge.log(t)
+            return false
         }
     }
 

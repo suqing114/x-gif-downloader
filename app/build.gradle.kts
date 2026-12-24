@@ -11,8 +11,8 @@ android {
         applicationId = "com.xgif.downloader"
         minSdk = 29
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -41,7 +41,9 @@ android {
 
     packaging {
         jniLibs {
-            useLegacyPackaging = true
+            // Store libdexkit.so uncompressed & page-aligned inside the APK so
+            // LSPosed / VectorModuleClassLoader (base.apk!/lib/arm64-v8a) can dlopen it directly.
+            useLegacyPackaging = false
         }
     }
 }
